@@ -1,5 +1,7 @@
 # kitty-pinfetch
 
+https://github.com/user-attachments/assets/5747c6c1-e6a8-4f1c-afdb-76add31fd5f0
+
 A pinned panel at the top of your [kitty](https://sw.kovidgoyal.net/kitty/) terminal.
 It shows an animated GIF (or any image) next to your system info, and it **stays in place**
 while you work. Your commands and their output scroll below it, like frozen rows in a spreadsheet.
