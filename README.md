@@ -4,7 +4,7 @@ A pinned panel at the top of your [kitty](https://sw.kovidgoyal.net/kitty/) term
 It shows an animated GIF (or any image) next to your system info, and it **stays in place**
 while you work. Your commands and their output scroll below it, like frozen rows in a spreadsheet.
 
-https://github.com/user-attachments/assets/5747c6c1-e6a8-4f1c-afdb-76add31fd5f0
+https://github.com/user-attachments/assets/bb99b138-bf3c-46d5-9a79-61fc234f2088
 
 *This is my own panel. Every part of it can be changed: the image, the boxes,
 the text, or just the image with no boxes at all. Want this exact look? Use
