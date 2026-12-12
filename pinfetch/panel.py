@@ -16,6 +16,7 @@ from pinfetch import config, image, kitty, layout, paths
 
 LEFT = 2      # empty columns before the image
 GAP = 3       # empty columns between the image and the content
+IMAGE_ONLY_ROWS = 12   # image height when there is no text and image_size is auto
 
 
 def _image_path(cfg):
@@ -27,27 +28,49 @@ def _image_path(cfg):
 
 
 def _plan(cfg, lines, columns, rows):
-    """Decide the image box and where the content starts."""
-    height = max(1, len(lines))
+    """Decide where the image and the text go.
+
+    Returns (image, image_x, text_x, height). image is (path, cols, rows) or None.
+    """
+    height = len(lines)
     img = _image_path(cfg)
     if not img or not image.kitten_cmd():
-        return None, LEFT, height
+        return None, 0, LEFT, max(1, height)
 
     size = cfg.get("image_size", "auto").strip().lower()
+    img_cols = img_rows = 0
     if "x" in size:
         try:
             img_cols, img_rows = (int(v) for v in size.split("x"))
         except ValueError:
-            img_cols = img_rows = 0
-    else:
-        img_rows = height
+            pass
+    if img_cols <= 0 or img_rows <= 0:
+        img_rows = height or IMAGE_ONLY_ROWS
         cell_w, cell_h = image.cell_pixels(columns, rows)
         img_cols = image.box_for(img, img_rows, cell_w, cell_h)
+    if img_cols <= 0 or img_rows <= 0:
+        return None, 0, LEFT, max(1, height)
 
-    content_w = max((layout.width(l) for l in lines), default=0)
-    if img_cols <= 0 or img_rows <= 0 or LEFT + img_cols + GAP + content_w > columns:
-        return None, LEFT, height          # too narrow: hide the image
-    return (img, img_cols, img_rows), LEFT + img_cols + GAP, max(height, img_rows)
+    position = cfg.get("image_position", "left").strip().lower()
+
+    if not lines:                           # only the image
+        img_cols = min(img_cols, columns - 2 * LEFT)
+        if position == "center":
+            img_x = max(0, (columns - img_cols) // 2)
+        elif position == "right":
+            img_x = max(0, columns - img_cols - LEFT)
+        else:
+            img_x = LEFT
+        return (img, img_cols, img_rows), img_x, LEFT, img_rows
+
+    content_w = max(layout.width(l) for l in lines)
+    if LEFT + img_cols + GAP + content_w > columns:
+        return None, 0, LEFT, height        # too narrow: hide the image
+    if position == "right":
+        img_x, text_x = LEFT + content_w + GAP, LEFT
+    else:
+        img_x, text_x = LEFT, LEFT + img_cols + GAP
+    return (img, img_cols, img_rows), img_x, text_x, max(height, img_rows)
 
 
 def _write(text):
@@ -73,6 +96,7 @@ class Panel:
     def __init__(self):
         self.cfg = config.load()
         self.redraw_all = True
+        self.last_plan = None
         self.stop = False
         self.pid_files = []
 
@@ -116,22 +140,26 @@ class Panel:
         self.cfg = config.load()
         lines = layout.render(self.cfg)
         size = os.get_terminal_size()
-        img, x, height = _plan(self.cfg, lines, size.columns, size.lines)
+        img, img_x, x, height = _plan(self.cfg, lines, size.columns, size.lines)
+        if (img, img_x, x, height) != self.last_plan:
+            self.redraw_all = True          # the config or the content changed size
 
         if self.redraw_all:
             self.fit_height(height)
             size = os.get_terminal_size()
-            img, x, height = _plan(self.cfg, lines, size.columns, size.lines)
+            img, img_x, x, height = _plan(self.cfg, lines, size.columns, size.lines)
+            self.last_plan = (img, img_x, x, height)
             image.clear()
             _write("\x1b[2J")
         _draw_text(lines, x)
         if self.redraw_all and img:
             path, cols, rows = img
-            image.place(path, cols, rows, LEFT, 0)
+            image.place(path, cols, rows, img_x, 0)
         self.redraw_all = False
         self.height = height
         _log(f"draw: window {size.lines}x{size.columns}, panel height {height}, "
-             f"image {'yes' if img else 'no'}, content starts at column {x}")
+             f"image {f'{img[1]}x{img[2]} at column {img_x}' if img else 'no'}, "
+             f"content starts at column {x}")
 
     # --- main loop -----------------------------------------------------------
 
@@ -207,12 +235,15 @@ def preview():
         columns, rows = size.columns, size.lines
     except OSError:
         columns, rows = 200, 50
-    img, x, height = _plan(cfg, lines, columns, rows) if sys.stdout.isatty() else (None, LEFT, len(lines))
+    if sys.stdout.isatty():
+        img, img_x, x, height = _plan(cfg, lines, columns, rows)
+    else:
+        img, img_x, x, height = None, 0, LEFT, len(lines)
 
     if img:
         path, cols, img_rows = img
         _write("\n" * height + f"\x1b[{height}A")   # make room so nothing scrolls later
-        image.place(path, cols, img_rows, LEFT, _cursor_row())
+        image.place(path, cols, img_rows, img_x, _cursor_row())
     for line in lines:
         _write(" " * x + line + layout.RESET + "\n")
     for _ in range(height - len(lines)):

@@ -16,6 +16,7 @@ CONFIG_FILE = CONFIG_DIR / "config"
 IMAGES_DIR = CONFIG_DIR / "images"
 SHELL_DIR = CONFIG_DIR / "shell"
 SESSION_FILE = CONFIG_DIR / "kitty-session.conf"
+BOXES_FILE = CONFIG_DIR / "boxes.conf"
 
 DATA_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "kitty-pinfetch"
 BIN_DIR = HOME / ".local" / "bin"

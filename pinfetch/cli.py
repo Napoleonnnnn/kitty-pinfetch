@@ -3,6 +3,7 @@
 import argparse
 import os
 import shutil
+from shlex import quote as shlex_quote
 import signal
 import sys
 from pathlib import Path
@@ -92,10 +93,10 @@ def cmd_preset(args):
 
 def cmd_content(args):
     spec = args.spec.strip()
-    kind = spec.partition(":")[0]
-    if kind not in ("preset", "fastfetch", "cmd"):
-        say("Content must start with preset:, fastfetch: or cmd:")
-        say('Examples:  preset:compact   fastfetch:~/my.jsonc   "cmd:cal"')
+    kind = spec.partition(":")[0].strip().lower()
+    if kind not in ("preset", "boxes", "fastfetch", "cmd", "none"):
+        say("Content must be preset:NAME, boxes:PATH, fastfetch:PATH, cmd:COMMAND or none.")
+        say('Examples:  preset:compact   boxes:~/my-boxes.conf   "cmd:cal"   none')
         return 1
     config.save({"content": spec})
     say(f"Content set to {spec}")
@@ -109,6 +110,83 @@ def cmd_note(args):
     config.save(updates)
     say("Note saved.")
     return 0
+
+
+def cmd_boxes(args):
+    """Make (if needed) and open your own boxes file, and use it."""
+    target = paths.BOXES_FILE
+    if args.start_from:
+        if args.start_from not in layout.PRESETS:
+            say(f"No preset named '{args.start_from}'. Run 'pinfetch preset list' to see them.")
+            return 1
+        if target.exists() and not ask_yes(f"{target} already exists. Replace it?", False):
+            return 1
+    if args.start_from or not target.exists():
+        start = args.start_from
+        if not start:
+            current = config.load().get("content", "")
+            start = current[7:] if current.startswith("preset:") and current[7:] in layout.PRESETS else "compact"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(layout.boxes_file_text(start), encoding="utf-8")
+        say(f"Made {target} (it starts as the '{start}' preset).")
+    config.save({"content": f"boxes:{_short(target)}"})
+    say("The panel now uses this file. Edit it, save it, and the panel updates at the next refresh.")
+
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
+    if not args.no_edit and editor and sys.stdin.isatty():
+        os.system(f"{editor} {shlex_quote(str(target))}")
+        problems = layout.check_file(target)
+        if problems:
+            say("The file has mistakes:")
+            for p in problems:
+                say("  " + p)
+            return 1
+        say("No mistakes found.")
+    else:
+        say(f"Open it in any text editor: {target}")
+    return 0
+
+
+SETTABLE = {
+    "image_size": "auto or COLSxROWS, like 24x12",
+    "image_position": "left, right or center",
+    "refresh": "a number of seconds (0 = off)",
+    "auto_start": "yes or no",
+    "note_title": "any text",
+    "note_text": "any text",
+}
+
+
+def cmd_set(args):
+    key = args.key.strip().lower()
+    value = " ".join(args.value).strip()
+    if key not in SETTABLE:
+        say("You can set: " + ", ".join(SETTABLE))
+        say("For the others use: pinfetch image / preset / content / boxes / note")
+        return 1
+    bad = (
+        (key == "image_size" and value != "auto" and not _is_size(value)) or
+        (key == "image_position" and value not in ("left", "right", "center")) or
+        (key == "refresh" and not value.isdigit()) or
+        (key == "auto_start" and value not in ("yes", "no"))
+    )
+    if bad:
+        say(f"{key} must be {SETTABLE[key]}.")
+        return 1
+    config.save({key: value})
+    say(f"{key} = {value}")
+    return 0
+
+
+def _is_size(value):
+    cols, _, rows = value.partition("x")
+    return cols.isdigit() and rows.isdigit() and int(cols) > 0 and int(rows) > 0
+
+
+def _short(path):
+    home = str(Path.home())
+    text = str(path)
+    return "~" + text[len(home):] if text.startswith(home + os.sep) else text
 
 
 def cmd_preview(_args):
@@ -215,6 +293,12 @@ def cmd_doctor(_args):
     img = cfg.get("image", "")
     check(not img or Path(os.path.expanduser(img)).is_file(),
           f"image: {img or 'none'}", f"image file not found: {img}")
+    content = cfg.get("content", "")
+    if content.startswith("boxes:"):
+        box_problems = layout.check_file(content[6:].strip())
+        check(not box_problems, f"boxes file: {content[6:].strip()}", "boxes file has mistakes:")
+        for p in box_problems:
+            say("       " + p)
     remote = setup_files.remote_is_on()
     say(f"  [--] remote control in kitty.conf: {'on' if remote else 'off'}")
     if remote and os.environ.get("KITTY_WINDOW_ID") and not kitty.socket_available():
@@ -253,21 +337,38 @@ def cmd_setup(_args):
     names = list(layout.PRESETS)
     for i, name in enumerate(names, 1):
         say(f"   {i}) {name:<8} {layout.PRESETS[name]['about']}")
-    say(f"   {len(names) + 1}) my own fastfetch config")
-    say(f"   {len(names) + 2}) the output of a command")
+    say(f"   {len(names) + 1}) my own boxes   (a text file you can change any way you like)")
+    say(f"   {len(names) + 2}) only the image (no boxes)")
+    say(f"   {len(names) + 3}) my own fastfetch config")
+    say(f"   {len(names) + 4}) the output of a command")
     current = cfg.get("content", "preset:compact")
     default_pick = str(names.index(current[7:]) + 1) if current[7:] in names else "1"
     pick = ask("   Pick a number", default_pick)
     if pick.isdigit() and 1 <= int(pick) <= len(names):
         config.save({"content": f"preset:{names[int(pick) - 1]}"})
     elif pick == str(len(names) + 1):
-        config.save({"content": "fastfetch:" + ask("   Path to your fastfetch config", "~/.config/fastfetch/config.jsonc")})
+        if not paths.BOXES_FILE.exists():
+            paths.BOXES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            paths.BOXES_FILE.write_text(layout.boxes_file_text("compact"), encoding="utf-8")
+        config.save({"content": f"boxes:{_short(paths.BOXES_FILE)}"})
+        say(f"   Your boxes are in {paths.BOXES_FILE}")
+        say("   Change them later with: pinfetch boxes")
     elif pick == str(len(names) + 2):
+        config.save({"content": "none"})
+        where = ask("   Image position (left, center, right)", "center")
+        if where in ("left", "center", "right"):
+            config.save({"image_position": where})
+        size = ask("   Image size in cells, like 40x12 (or auto)", cfg.get("image_size", "auto"))
+        if size == "auto" or _is_size(size):
+            config.save({"image_size": size})
+    elif pick == str(len(names) + 3):
+        config.save({"content": "fastfetch:" + ask("   Path to your fastfetch config", "~/.config/fastfetch/config.jsonc")})
+    elif pick == str(len(names) + 4):
         config.save({"content": "cmd:" + ask("   Command", "cal")})
 
     content = config.load()["content"]
     preset = layout.PRESETS.get(content[7:]) if content.startswith("preset:") else None
-    if preset and preset["note"]:
+    if preset and "{note}" in preset["boxes"]:
         say()
         title = ask("3. Note box title", cfg.get("note_title", "Note"))
         text = ask("   Note text (empty hides the box)", cfg.get("note_text", ""))
@@ -366,9 +467,11 @@ Everyday commands:
   pinfetch setup           answer a few questions to set everything up
   pinfetch image PATH      use another GIF/PNG/JPG ('none' for no image)
   pinfetch preset NAME     use a built-in layout (run 'pinfetch preset' to list them)
-  pinfetch content SPEC    show your own fastfetch config or a command
-                           (e.g. fastfetch:~/my.jsonc  or  "cmd:cal")
+  pinfetch boxes           make and edit your own boxes (any info, text or command)
+  pinfetch content SPEC    other content: none (image only), fastfetch:~/my.jsonc,
+                           "cmd:cal" or boxes:PATH
   pinfetch note TEXT       change the note text (add --title T for the title)
+  pinfetch set KEY VALUE   change one setting, like: pinfetch set image_position right
   pinfetch preview         print the panel once, here
 
 Other:
@@ -389,6 +492,9 @@ def build_parser():
     p = sub.add_parser("preset"); p.add_argument("name", nargs="?")
     p = sub.add_parser("content"); p.add_argument("spec")
     p = sub.add_parser("note"); p.add_argument("text"); p.add_argument("--title")
+    p = sub.add_parser("boxes"); p.add_argument("start_from", nargs="?")
+    p.add_argument("--no-edit", action="store_true")
+    p = sub.add_parser("set"); p.add_argument("key"); p.add_argument("value", nargs="+")
     sub.add_parser("preview")
     sub.add_parser("toggle")
     p = sub.add_parser("remote"); p.add_argument("state", nargs="?")
@@ -408,7 +514,7 @@ def build_parser():
 
 COMMANDS = {
     "setup": cmd_setup, "image": cmd_image, "preset": cmd_preset, "content": cmd_content,
-    "note": cmd_note, "preview": cmd_preview, "toggle": cmd_toggle, "remote": cmd_remote,
+    "note": cmd_note, "boxes": cmd_boxes, "set": cmd_set, "preview": cmd_preview, "toggle": cmd_toggle, "remote": cmd_remote,
     "doctor": cmd_doctor, "version": cmd_version, "panel": cmd_panel, "attach": cmd_attach,
     "install": cmd_install, "uninstall": cmd_uninstall,
 }

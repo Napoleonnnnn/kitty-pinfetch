@@ -27,7 +27,8 @@ while you work. Your commands and their output scroll below it, like frozen rows
 
 - **Stays on top.** The panel never scrolls away.
 - **Any image.** Animated GIF, PNG, JPG, or no image at all. Big GIFs are made smaller for you.
-- **Any content.** Built-in box layouts, your own fastfetch config, or the output of any command.
+- **Any content.** Built-in box layouts, your own boxes, your own fastfetch config, the output of any command, or nothing but the image.
+- **Your own boxes.** Write boxes in a small text file: system info, any text, or any command, in as many columns as you like.
 - **Your own note.** A small box for a goal, a reminder, or a quote.
 - **Right size, every time.** The panel is exactly as tall as its content.
 - **Live info.** Time, uptime and memory update every minute.
@@ -49,7 +50,7 @@ Optional: [Pillow](https://pypi.org/project/pillow/) or ImageMagick, to make big
 ## Install
 
 ```sh
-git clone https://github.com/YOUR-NAME/kitty-pinfetch
+git clone https://github.com/Napoleonnnnn/kitty-pinfetch
 cd kitty-pinfetch
 ./install.sh
 ```
@@ -79,9 +80,12 @@ Installer options, if you do not want questions:
 | `pinfetch image ~/Pictures/cat.gif` | Use another image (`none` for no image) |
 | `pinfetch preset` | List the built-in layouts |
 | `pinfetch preset minimal` | Use a built-in layout |
+| `pinfetch boxes` | Make and edit your own boxes |
+| `pinfetch content none` | Show only the image, no boxes |
 | `pinfetch content "cmd:cal"` | Show the output of a command |
 | `pinfetch content fastfetch:~/my.jsonc` | Show your own fastfetch config |
 | `pinfetch note "Finish the thesis" --title Goal` | Change the note box |
+| `pinfetch set image_position right` | Change one setting (see the config file below) |
 | `pinfetch preview` | Print the panel once, in the current window |
 | `pinfetch doctor` | Check that everything is in place |
 
@@ -97,6 +101,48 @@ Changes show up at the next update (every minute), or right away if you type `fv
 
 The box colors come from your kitty theme, so they always match.
 
+### Your own boxes
+
+Run `pinfetch boxes`. It makes `~/.config/pinfetch/boxes.conf` (a copy of the
+layout you use now), opens it in your editor, and tells the panel to use it.
+Save the file and the panel updates by itself.
+
+```ini
+[Today]
+cmd  = date "+%A, %d %B"
+text = RAM {memory}
+
+[Todo]
+tag   = TD
+color = green
+text  = Finish chapter 3
+text  = Email the lecturer
+
+---
+
+[Goal]
+text   = {note}
+width  = 20
+align  = center
+```
+
+- `[Title]` starts a box. `---` starts a new column to the right.
+- `show = cpu, memory` adds system info, one row each.
+- `text = ...` adds a row of text. Put info inside it with `{memory}`, `{uptime}` and so on.
+- `cmd = ...` adds the output of a command.
+- `tag`, `color`, `width`, `height`, `align` and `border = no` change how a box looks.
+
+All the options and info names are listed at the top of the file. If something
+looks wrong, `pinfetch doctor` points to the line with the mistake.
+
+### Only the image
+
+```sh
+pinfetch content none
+pinfetch set image_position center     # left, center or right
+pinfetch set image_size 48x12          # or auto (12 rows tall)
+```
+
 ## Config file
 
 Everything is saved in `~/.config/pinfetch/config`. You can edit it by hand:
@@ -104,6 +150,7 @@ Everything is saved in `~/.config/pinfetch/config`. You can edit it by hand:
 ```ini
 image = ~/.config/pinfetch/images/cat.gif
 image_size = auto
+image_position = left
 content = preset:compact
 note_title = Note
 note_text = Stay curious.
@@ -115,7 +162,8 @@ auto_start = yes
 |---|---|
 | `image` | Path to a GIF, PNG or JPG. Empty means no image. |
 | `image_size` | `auto` (as tall as the boxes) or a size in cells like `24x12`. |
-| `content` | `preset:NAME`, `fastfetch:PATH` or `cmd:COMMAND`. |
+| `image_position` | `left` or `right` of the boxes. `center` too, when there are no boxes. |
+| `content` | `preset:NAME`, `boxes:PATH`, `fastfetch:PATH`, `cmd:COMMAND` or `none`. |
 | `note_title`, `note_text` | The note box. Empty text hides the box. |
 | `refresh` | Update the info every N seconds. `0` turns updates off. |
 | `auto_start` | `yes` opens the panel in every new tab (needs remote control). |

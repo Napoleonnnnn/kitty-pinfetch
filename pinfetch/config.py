@@ -9,6 +9,7 @@ from pinfetch import paths
 DEFAULTS = {
     "image": "",
     "image_size": "auto",
+    "image_position": "left",
     "content": "preset:compact",
     "note_title": "Note",
     "note_text": "Stay curious.",
@@ -27,16 +28,24 @@ TEMPLATE = """\
 # Image on the left. A GIF, PNG or JPG. Leave empty for no image.
 image = {image}
 
-# Image size in cells, like 24x12. "auto" makes it as tall as the boxes.
+# Image size in cells, like 24x12. "auto" makes it as tall as the boxes
+# (or 12 rows when there are no boxes).
 image_size = {image_size}
 
-# What to show on the right side:
+# Where the image goes: left or right of the boxes.
+# With content = none you can also use center.
+image_position = {image_position}
+
+# What to show next to the image:
 #   preset:compact          built-in boxes (compact, minimal, full)
+#   boxes:~/.config/pinfetch/boxes.conf
+#                           your own boxes (run: pinfetch boxes)
 #   fastfetch:~/my.jsonc    your own fastfetch config
 #   cmd:cal                 the output of any command
+#   none                    nothing, only the image
 content = {content}
 
-# The note box (used by the compact and full presets).
+# The note box ({{note}} in a boxes file, used by the compact and full presets).
 note_title = {note_title}
 note_text = {note_text}
 
