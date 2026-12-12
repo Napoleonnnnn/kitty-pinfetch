@@ -6,7 +6,16 @@ A pinned panel at the top of your [kitty](https://sw.kovidgoyal.net/kitty/) term
 It shows an animated GIF (or any image) next to your system info, and it **stays in place**
 while you work. Your commands and their output scroll below it, like frozen rows in a spreadsheet.
 
-<!-- Add a screenshot or a short recording here: docs/demo.gif -->
+<!-- DEMO VIDEO: drag the .mp4 file onto this line in the GitHub editor -->
+
+*This is my own panel. Every part of it can be changed: the image, the boxes,
+the text, or just the image with no boxes at all. Want this exact look? Use
+[examples/my-setup.conf](examples/my-setup.conf). To make your own, see
+[Your own boxes](#your-own-boxes).*
+
+*GIF in the video: L from Death Note, by oyahidul on Tenor. It is not included in this repo.*
+
+The basic layout:
 
 ```
 ┌────────────┐  ┌──────────────System───────────────┐   ┌─────Note─────┐
