@@ -136,7 +136,9 @@ def _battery(r):
     if not r:
         return "no battery"
     bat = r[0]
-    status = ", ".join(bat.get("status") or [])
+    status = bat.get("status") or ""
+    if not isinstance(status, str):
+        status = ", ".join(status)
     return f"{round(bat['capacity'])}% {status}".strip()
 
 

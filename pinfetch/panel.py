@@ -1,18 +1,20 @@
 """The panel: draws the image and the content, and keeps them up to date.
 
-`run()` is the program that lives in the top kitty window.
+`run()` is the program that lives in the top pane.
 `preview()` prints the same thing once in a normal terminal.
 """
 
 import os
+import secrets
 import select
 import signal
 import sys
 import termios
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
-from pinfetch import config, image, kitty, layout, paths
+from pinfetch import config, ghostty, image, kitty, layout, paths
 
 LEFT = 2      # empty columns before the image
 GAP = 3       # empty columns between the image and the content
@@ -27,13 +29,13 @@ def _image_path(cfg):
     return path if path.is_file() else None
 
 
-def _plan(cfg, lines, columns, rows):
+def _plan(cfg, lines, columns, rows, show_image=True, tmux=False):
     """Decide where the image and the text go.
 
     Returns (image, image_x, text_x, height). image is (path, cols, rows) or None.
     """
     height = len(lines)
-    img = _image_path(cfg)
+    img = _image_path(cfg) if show_image else None
     if not img or not image.kitten_cmd():
         return None, 0, LEFT, max(1, height)
 
@@ -46,7 +48,7 @@ def _plan(cfg, lines, columns, rows):
             pass
     if img_cols <= 0 or img_rows <= 0:
         img_rows = height or IMAGE_ONLY_ROWS
-        cell_w, cell_h = image.cell_pixels(columns, rows)
+        cell_w, cell_h = image.cell_pixels(columns, rows, tmux=tmux)
         img_cols = image.box_for(img, img_rows, cell_w, cell_h)
     if img_cols <= 0 or img_rows <= 0:
         return None, 0, LEFT, max(1, height)
@@ -55,6 +57,8 @@ def _plan(cfg, lines, columns, rows):
 
     if not lines:                           # only the image
         img_cols = min(img_cols, columns - 2 * LEFT)
+        if img_cols < 1:
+            return None, 0, LEFT, 1
         if position == "center":
             img_x = max(0, (columns - img_cols) // 2)
         elif position == "right":
@@ -85,10 +89,14 @@ def _log(message):
             f.write(time.strftime("%H:%M:%S ") + message + "\n")
 
 
-def _draw_text(lines, x):
+def _draw_text(lines, x, end=None):
     out = []
     for i, line in enumerate(lines):
-        out.append(f"\x1b[{i + 1};{x + 1}H{line}{layout.RESET}\x1b[K")
+        clear = "\x1b[K"
+        if end is not None:
+            remaining = end - x - layout.width(line)
+            clear = f"\x1b[{remaining}X" if remaining > 0 else ""
+        out.append(f"\x1b[{i + 1};{x + 1}H{line}{layout.RESET}{clear}")
     _write("".join(out))
 
 
@@ -97,22 +105,30 @@ class Panel:
         self.cfg = config.load()
         self.redraw_all = True
         self.last_plan = None
+        self.last_image_mtime = None
         self.stop = False
         self.pid_files = []
+        self.in_ghostty = ghostty.in_session()
+        self.image_id = None
+        self.image_visible = False
+        self.last_size = None
 
     # --- window size -------------------------------------------------------
 
     def fit_height(self, rows_needed):
-        """Ask kitty to make this window exactly rows_needed rows tall."""
+        """Fit the pane to the panel content."""
+        if self.in_ghostty:
+            return ghostty.fit_height(rows_needed)
         for _ in range(5):
-            current = os.get_terminal_size().lines
-            if current == rows_needed:
-                return
+            size = os.get_terminal_size()
+            if size.lines == rows_needed:
+                return size
             result = kitty.rc("resize-window", "--self", "--axis", "vertical",
-                              "--increment", str(rows_needed - current))
+                              "--increment", str(rows_needed - size.lines))
             if not result or result.returncode != 0:
-                return
+                break
             time.sleep(0.08)
+        return os.get_terminal_size()
 
     # --- process id files, so `fv` can close the panel without remote control ---
 
@@ -137,25 +153,45 @@ class Panel:
     # --- drawing -------------------------------------------------------------
 
     def draw(self):
-        self.cfg = config.load()
         lines = layout.render(self.cfg)
         size = os.get_terminal_size()
-        img, img_x, x, height = _plan(self.cfg, lines, size.columns, size.lines)
-        if (img, img_x, x, height) != self.last_plan:
-            self.redraw_all = True          # the config or the content changed size
+        show_image = not self.in_ghostty or self.image_id is not None
+        img, img_x, x, height = _plan(self.cfg, lines, *size, show_image=show_image, tmux=self.in_ghostty)
+        mtime = None
+        if img:
+            try:
+                mtime = img[0].stat().st_mtime_ns
+            except OSError:
+                pass  # The configured file may be replaced while drawing.
+        if (img, img_x, x, height) != self.last_plan or mtime != self.last_image_mtime:
+            self.redraw_all = True
 
+        refit = False
         if self.redraw_all:
-            self.fit_height(height)
-            size = os.get_terminal_size()
-            img, img_x, x, height = _plan(self.cfg, lines, size.columns, size.lines)
+            fitted = self.fit_height(height)
+            if fitted != size:
+                size = fitted
+                img, img_x, x, fitted_height = _plan(
+                    self.cfg, lines, *size, show_image=show_image, tmux=self.in_ghostty,
+                )
+                refit = height != fitted_height
+                height = fitted_height
             self.last_plan = (img, img_x, x, height)
-            image.clear()
+            self.last_image_mtime = mtime
+            if not self.in_ghostty or self.image_visible:
+                image.clear(self.image_id)
+                self.image_visible = False
             _write("\x1b[2J")
-        _draw_text(lines, x)
+        if self.in_ghostty:
+            lines = lines[:size.lines]
+        # tmux images use cells as placeholders. Preserve them to the right of the boxes.
+        text_end = img_x if self.in_ghostty and img and x < img_x else None
+        _draw_text(lines, x, end=text_end)
         if self.redraw_all and img:
             path, cols, rows = img
-            image.place(path, cols, rows, img_x, 0)
-        self.redraw_all = False
+            self.image_visible = image.place(path, cols, rows, img_x, 0, image_id=self.image_id)
+        self.redraw_all = refit
+        self.last_size = size
         self.height = height
         _log(f"draw: window {size.lines}x{size.columns}, panel height {height}, "
              f"image {f'{img[1]}x{img[2]} at column {img_x}' if img else 'no'}, "
@@ -170,14 +206,22 @@ class Panel:
 
         old = _quiet_terminal()
         try:
-            data = kitty.ls()
-            self.write_pid_files(data)
-            refresh = config.as_int(self.cfg, "refresh", 60)
+            if self.in_ghostty:
+                if ghostty.enable_images():
+                    self.image_id = 1 + secrets.randbelow(2**32 - 1)
+            else:
+                self.write_pid_files(kitty.ls())
             last_draw = 0.0
             last_check = time.monotonic()
             while not self.stop:
                 now = time.monotonic()
-                if self.redraw_all or (refresh > 0 and now - last_draw >= refresh):
+                cfg = config.load()
+                changed = cfg != self.cfg
+                self.cfg = cfg
+                refresh = config.as_int(cfg, "refresh", 60)
+                if self.in_ghostty and os.get_terminal_size() != self.last_size:
+                    self.redraw_all = True
+                if self.redraw_all or changed or (refresh > 0 and now - last_draw >= refresh):
                     self.draw()
                     last_draw = now
                 if now - last_check >= 3:
@@ -187,10 +231,17 @@ class Panel:
                 time.sleep(0.25)
         finally:
             self.remove_pid_files()
+            if self.in_ghostty and self.image_visible:
+                try:
+                    image.clear(self.image_id)
+                except OSError:
+                    pass  # The pane may already have been closed.
             _restore_terminal(old)
 
     def _alone(self):
         """Close the panel when no other window is left in this tab."""
+        if self.in_ghostty:
+            return ghostty.alone()
         data = kitty.ls()
         if data is None:
             return False
@@ -235,15 +286,22 @@ def preview():
         columns, rows = size.columns, size.lines
     except OSError:
         columns, rows = 200, 50
+    in_ghostty = ghostty.in_session()
     if sys.stdout.isatty():
-        img, img_x, x, height = _plan(cfg, lines, columns, rows)
+        img, img_x, x, height = _plan(cfg, lines, columns, rows, tmux=in_ghostty)
     else:
         img, img_x, x, height = None, 0, LEFT, len(lines)
 
-    if img:
-        path, cols, img_rows = img
-        _write("\n" * height + f"\x1b[{height}A")   # make room so nothing scrolls later
-        image.place(path, cols, img_rows, img_x, _cursor_row())
+    with ghostty.preview_images() if in_ghostty and img else nullcontext(True) as enabled:
+        if img and enabled:
+            path, cols, img_rows = img
+            room = min(height, max(0, rows - 1))
+            if room:
+                _write("\n" * room + f"\x1b[{room}A")
+                image_id = 1 + secrets.randbelow(2**32 - 1) if in_ghostty else None
+                image.place(path, cols, min(img_rows, room), img_x, _cursor_row(), image_id=image_id)
+        elif img:
+            x, height = LEFT, len(lines)
     for line in lines:
         _write(" " * x + line + layout.RESET + "\n")
     for _ in range(height - len(lines)):

@@ -31,7 +31,7 @@ COLORS = {"black": 0, "red": 1, "green": 2, "yellow": 3, "blue": 4,
 
 
 def color(n):
-    """Terminal palette color 0-7, so boxes follow the user's kitty theme."""
+    """Terminal palette color 0-7, so boxes follow the terminal theme."""
     return f"\x1b[{30 + n}m"
 
 

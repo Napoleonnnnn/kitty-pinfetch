@@ -1,9 +1,11 @@
-"""Image helpers: size on screen, making big GIFs smaller, and drawing with kitty."""
+"""Size, shrink and draw images using the Kitty graphics protocol."""
 
+import fcntl
 import os
 import shutil
 import struct
 import subprocess
+import termios
 from pathlib import Path
 
 from pinfetch import paths
@@ -13,10 +15,12 @@ BIG_FILE = 6 * 1024 ** 2  # GIFs over this size also lose every second frame
 
 
 def kitten_cmd():
-    exe = shutil.which("kitten")
+    # A Ghostty panel can start before the shell adds ~/.local/bin to PATH.
+    search_path = os.pathsep.join([*os.get_exec_path(), str(paths.BIN_DIR)])
+    exe = shutil.which("kitten", path=search_path)
     if exe:
         return [exe]
-    kitty = shutil.which("kitty")
+    kitty = shutil.which("kitty", path=search_path)
     return [kitty, "+kitten"] if kitty else None
 
 
@@ -46,8 +50,17 @@ def pixel_size(path):
     return None
 
 
-def cell_pixels(columns, rows):
-    """Size of one cell in pixels, asked from kitty. Falls back to 10x20."""
+def cell_pixels(columns, rows, tmux=False):
+    """Size of one cell in pixels. Falls back to 10x20."""
+    if tmux:
+        try:
+            _, _, width, height = struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))
+            if width and height and columns and rows:
+                return width / columns, height / rows
+        except OSError:
+            pass
+        return 10.0, 20.0
+
     cmd = kitten_cmd()
     if cmd:
         try:
@@ -68,19 +81,41 @@ def box_for(path, rows, cell_w, cell_h):
     return max(1, round(rows * cell_h * ratio / cell_w))
 
 
-def place(path, cols, rows, x, y):
+def place(path, cols, rows, x, y, image_id=None):
     """Draw the image at a fixed cell position without moving the cursor."""
     cmd = kitten_cmd()
     if not cmd:
-        return
+        return False
+    options = ["--transfer-mode=file"]
+    if image_id is not None:
+        columns, lines = os.get_terminal_size()
+        cell_w, cell_h = cell_pixels(columns, lines, tmux=True)
+        # Large GIF frame streams through tmux can arrive incomplete in Ghostty.
+        remote = os.getenv("SSH_CONNECTION") or os.getenv("SSH_TTY")
+        transfer = "file" if Path(path).suffix.lower() == ".gif" and not remote else "stream"
+        options = [
+            "--passthrough=tmux", f"--transfer-mode={transfer}", f"--image-id={image_id}",
+            f"--use-window-size={columns},{lines},{round(columns * cell_w)},{round(lines * cell_h)}",
+        ]
+        rows = min(rows, lines - y)
+        if rows < 1:
+            return False
     os.write(1, b"\x1b7")
-    subprocess.run(cmd + ["icat", "--stdin=no", "--scale-up", "--transfer-mode=file",
-                          f"--place={cols}x{rows}@{x}x{y}", str(path)],
-                   stderr=subprocess.DEVNULL)
-    os.write(1, b"\x1b8")
+    try:
+        result = subprocess.run(cmd + ["icat", "--stdin=no", "--scale-up", *options,
+                                      f"--place={cols}x{rows}@{x}x{y}", str(path)],
+                                stderr=subprocess.DEVNULL)
+        return result.returncode == 0
+    finally:
+        os.write(1, b"\x1b8")
 
 
-def clear():
+def clear(image_id=None):
+    if image_id is not None:
+        delete = f"\x1b_Ga=d,d=I,i={image_id},q=2;\x1b\\"
+        escaped = delete.replace("\x1b", "\x1b\x1b")
+        os.write(1, f"\x1bPtmux;{escaped}\x1b\\".encode("ascii"))
+        return
     cmd = kitten_cmd()
     if cmd:
         subprocess.run(cmd + ["icat", "--stdin=no", "--clear"], stderr=subprocess.DEVNULL)

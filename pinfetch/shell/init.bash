@@ -1,9 +1,9 @@
 # kitty-pinfetch shell setup for bash (made by the installer)
 pinfetch_bin="@PINFETCH@"
 
-# fv = "full view": hide or show the panel. Not added if you already have an fv.
-if ! type fv >/dev/null 2>&1; then
-  fv() { "$pinfetch_bin" toggle "$@"; }
+# An alias can wrap the toggle. Keep any existing function or executable.
+if ! declare -F fv >/dev/null && ! type -P fv >/dev/null; then
+  function fv { "$pinfetch_bin" toggle "$@"; }
 fi
 
 # Open the panel in new kitty tabs (needs remote control).
