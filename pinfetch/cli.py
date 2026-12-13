@@ -8,7 +8,7 @@ import signal
 import sys
 from pathlib import Path
 
-from pinfetch import __version__, config, image, kitty, layout, panel, paths, setup_files, sysinfo
+from pinfetch import __version__, config, ghostty, image, kitty, layout, panel, paths, setup_files, sysinfo
 
 REMOTE_TEXT = """\
 Remote control
@@ -197,6 +197,27 @@ def cmd_panel(_args):
     return panel.run()
 
 
+def cmd_ghostty(_args):
+    if not ghostty.detected() or not sys.stdin.isatty() or not sys.stdout.isatty():
+        say("Run 'pinfetch ghostty' from an interactive Ghostty shell.")
+        return 1
+    if ghostty.in_session():
+        if ghostty.show(paths.LAUNCHER):
+            return 0
+        say("Could not open the panel in this tmux window.")
+        return 1
+    if os.environ.get("TMUX") or os.environ.get("TMUX_PANE"):
+        say("Open a fresh Ghostty tab to start a pinfetch session.")
+        return 1
+    if need_install():
+        return 1
+    if not shutil.which("tmux"):
+        say("Install tmux first to use pinfetch in Ghostty.")
+        return 1
+    auto_start = config.is_yes(config.load()["auto_start"])
+    return ghostty.start(paths.LAUNCHER, auto_start)
+
+
 def _launch_header(me):
     kitty.rc("goto-layout", "--match", f"window_id:{me}", "splits")
     result = kitty.rc("launch", "--next-to", f"id:{me}", "--location", "hsplit", "--bias", "25",
@@ -215,6 +236,8 @@ def _launch_header(me):
 
 def cmd_attach(args):
     """Open the panel above this window (used by the shell setup)."""
+    if ghostty.in_session():
+        return 0
     if not kitty.socket_available() or need_install():
         return 1
     if not args.force and not config.is_yes(config.load().get("auto_start", "yes")):
@@ -229,6 +252,14 @@ def cmd_attach(args):
 
 
 def cmd_toggle(_args):
+    if ghostty.in_session():
+        if ghostty.toggle(paths.LAUNCHER):
+            return 0
+        say("Could not toggle the panel in this tmux window.")
+        return 1
+    if ghostty.detected() and kitty.window_id() is None:
+        say("Start a panel session with 'pinfetch ghostty'.")
+        return 1
     me = kitty.window_id()
     if me is None:
         say("This only works inside kitty.")
@@ -276,8 +307,14 @@ def cmd_doctor(_args):
         problems += 0 if ok else 1
 
     say(f"kitty-pinfetch {__version__}")
-    check(shutil.which("kitty"), "kitty is installed", "kitty is not installed")
-    check(image.kitten_cmd(), "kitten (part of kitty) found", "kitten not found, images will not show")
+    use_ghostty = _install_terminal("auto") == "ghostty"
+    if use_ghostty:
+        check(shutil.which("tmux"), "tmux is installed", "tmux is needed for the Ghostty panel")
+        if config.load().get("image"):
+            check(image.kitten_cmd(), "kitten found", "kitten icat is needed to show the configured image")
+    else:
+        check(shutil.which("kitty"), "kitty is installed", "kitty is not installed")
+        check(image.kitten_cmd(), "kitten (part of kitty) found", "kitten not found, images will not show")
     check(sysinfo.fastfetch_path(), "fastfetch is installed",
           "fastfetch is not installed, presets will show n/a (install it from your package manager)")
     check(sys.version_info >= (3, 8), f"Python {sys.version.split()[0]}", "Python 3.8 or newer is needed")
@@ -285,27 +322,30 @@ def cmd_doctor(_args):
     on_path = str(paths.BIN_DIR) in os.environ.get("PATH", "").split(os.pathsep)
     check(on_path, f"{paths.BIN_DIR} is in PATH",
           f"{paths.BIN_DIR} is not in PATH, so 'pinfetch' may not be found (fv still works)")
-    check(setup_files.has_block(paths.KITTY_CONF), "kitty.conf is set up", "kitty.conf has no pinfetch lines")
+    if not use_ghostty:
+        check(setup_files.has_block(paths.KITTY_CONF), "kitty.conf is set up", "kitty.conf has no pinfetch lines")
     shells = [s for s, f in paths.RC_FILES.items() if setup_files.has_block(f)]
     check(shells, "shell setup in: " + ", ".join(shells), "no shell rc file is set up")
 
     cfg = config.load()
     img = cfg.get("image", "")
-    check(not img or Path(os.path.expanduser(img)).is_file(),
-          f"image: {img or 'none'}", f"image file not found: {img}")
+    no_image = not img or img.lower() == "none"
+    check(no_image or Path(os.path.expanduser(img)).is_file(),
+          f"image: {'none' if no_image else img}", f"image file not found: {img}")
     content = cfg.get("content", "")
     if content.startswith("boxes:"):
         box_problems = layout.check_file(content[6:].strip())
         check(not box_problems, f"boxes file: {content[6:].strip()}", "boxes file has mistakes:")
         for p in box_problems:
             say("       " + p)
-    remote = setup_files.remote_is_on()
-    say(f"  [--] remote control in kitty.conf: {'on' if remote else 'off'}")
-    if remote and os.environ.get("KITTY_WINDOW_ID") and not kitty.socket_available():
-        say("       This kitty window was opened before it was turned on. Restart kitty.")
-    for line in setup_files.conflicts_in_kitty_conf():
-        say(f"  [!!] kitty.conf also has '{line}' outside the pinfetch lines. It may change how pinfetch works.")
-        problems += 1
+    if not use_ghostty:
+        remote = setup_files.remote_is_on()
+        say(f"  [--] remote control in kitty.conf: {'on' if remote else 'off'}")
+        if remote and os.environ.get("KITTY_WINDOW_ID") and not kitty.socket_available():
+            say("       This kitty window was opened before it was turned on. Restart kitty.")
+        for line in setup_files.conflicts_in_kitty_conf():
+            say(f"  [!!] kitty.conf also has '{line}' outside the pinfetch lines. It may change how pinfetch works.")
+            problems += 1
     say()
     say("Everything looks fine." if not problems else f"{problems} thing(s) to look at.")
     return 0 if not problems else 1
@@ -376,18 +416,38 @@ def cmd_setup(_args):
 
     say()
     say(f"Saved to {paths.CONFIG_FILE}")
-    if os.environ.get("KITTY_WINDOW_ID") and sys.stdout.isatty():
+    if sys.stdout.isatty() and (kitty.window_id() is not None or ghostty.detected()):
         say("Preview:")
         say()
         panel.preview()
     return 0
 
 
+def _install_terminal(requested):
+    if requested != "auto":
+        return requested
+    if ghostty.in_session():
+        return "ghostty"
+    if kitty.window_id() is not None:
+        return "kitty"
+    if ghostty.detected() or (not shutil.which("kitty") and shutil.which("ghostty")):
+        return "ghostty"
+    return "kitty"
+
+
 def cmd_install(args):
     say(f"Installing kitty-pinfetch {__version__}")
-    if not shutil.which("kitty"):
+    terminal = _install_terminal(args.terminal)
+    if terminal == "kitty" and not shutil.which("kitty"):
         say("  kitty was not found. Install kitty first: https://sw.kovidgoyal.net/kitty/")
         return 1
+    if terminal == "ghostty":
+        if not ghostty.detected() and not shutil.which("ghostty"):
+            say("  Ghostty was not found. Install Ghostty first.")
+            return 1
+        if not shutil.which("tmux"):
+            say("  tmux was not found. Install tmux first to use the Ghostty panel.")
+            return 1
     if not sysinfo.fastfetch_path():
         say("  Note: fastfetch was not found. The presets need it. Install it from your package manager.")
 
@@ -408,16 +468,17 @@ def cmd_install(args):
         say(f"  Shell set up: {paths.RC_FILES[shell]}")
 
     say()
-    if args.remote_control == "ask":
-        say(REMOTE_TEXT)
-        remote = ask_yes("Turn on remote control?", True)
-    else:
-        remote = args.remote_control == "yes"
-    setup_files.write_kitty(remote)
-    say(f"  kitty.conf set up (remote control {'on' if remote else 'off'}): {paths.KITTY_CONF}")
-    for line in setup_files.conflicts_in_kitty_conf():
-        say(f"  Warning: kitty.conf also has '{line}'.")
-        say("           It can change how pinfetch works. If the panel looks wrong, remove that line.")
+    if terminal == "kitty":
+        if args.remote_control == "ask":
+            say(REMOTE_TEXT)
+            remote = ask_yes("Turn on remote control?", True)
+        else:
+            remote = args.remote_control == "yes"
+        setup_files.write_kitty(remote)
+        say(f"  kitty.conf set up (remote control {'on' if remote else 'off'}): {paths.KITTY_CONF}")
+        for line in setup_files.conflicts_in_kitty_conf():
+            say(f"  Warning: kitty.conf also has '{line}'.")
+            say("           It can change how pinfetch works. If the panel looks wrong, remove that line.")
     say("  Backups of changed files end with .pinfetch-backup")
 
     if not args.no_setup and sys.stdin.isatty():
@@ -425,7 +486,10 @@ def cmd_install(args):
         cmd_setup(args)
 
     say()
-    say("Done. Close kitty and open it again to see the panel.")
+    if terminal == "ghostty":
+        say(f"Done. In a new Ghostty shell, run {shlex_quote(str(paths.LAUNCHER))} ghostty.")
+    else:
+        say("Done. Close kitty and open it again to see the panel.")
     say("Type fv to hide or show it. Run 'pinfetch help' for more.")
     return 0
 
@@ -447,7 +511,7 @@ def cmd_uninstall(args):
         shutil.rmtree(paths.CONFIG_DIR)
         say(f"  Removed {paths.CONFIG_DIR}")
     say()
-    say("kitty-pinfetch is removed. Close kitty and open it again.")
+    say("kitty-pinfetch is removed. Reopen your terminal to reload its shell setup.")
     say("Your old files were also saved as *.pinfetch-backup, in case you need them.")
     return 0
 
@@ -460,9 +524,10 @@ def cmd_version(_args):
 # --- argument parsing --------------------------------------------------------
 
 HELP = """\
-pinfetch - a pinned panel with an image and system info at the top of kitty
+pinfetch - a pinned system info panel for kitty and Ghostty
 
 Everyday commands:
+  pinfetch ghostty         start a panel session in Ghostty (uses tmux)
   fv                       hide or show the panel (same as: pinfetch toggle)
   pinfetch setup           answer a few questions to set everything up
   pinfetch image PATH      use another GIF/PNG/JPG ('none' for no image)
@@ -496,6 +561,7 @@ def build_parser():
     p.add_argument("--no-edit", action="store_true")
     p = sub.add_parser("set"); p.add_argument("key"); p.add_argument("value", nargs="+")
     sub.add_parser("preview")
+    sub.add_parser("ghostty")
     sub.add_parser("toggle")
     p = sub.add_parser("remote"); p.add_argument("state", nargs="?")
     sub.add_parser("doctor")
@@ -503,6 +569,7 @@ def build_parser():
     sub.add_parser("panel")
     p = sub.add_parser("attach"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("install")
+    p.add_argument("--terminal", choices=["auto", "kitty", "ghostty"], default="auto")
     p.add_argument("--remote-control", choices=["ask", "yes", "no"], default="ask")
     p.add_argument("--shell", default="auto", help="zsh, bash, zsh,bash or auto")
     p.add_argument("--no-setup", action="store_true")
@@ -516,7 +583,7 @@ COMMANDS = {
     "setup": cmd_setup, "image": cmd_image, "preset": cmd_preset, "content": cmd_content,
     "note": cmd_note, "boxes": cmd_boxes, "set": cmd_set, "preview": cmd_preview, "toggle": cmd_toggle, "remote": cmd_remote,
     "doctor": cmd_doctor, "version": cmd_version, "panel": cmd_panel, "attach": cmd_attach,
-    "install": cmd_install, "uninstall": cmd_uninstall,
+    "ghostty": cmd_ghostty, "install": cmd_install, "uninstall": cmd_uninstall,
 }
 
 

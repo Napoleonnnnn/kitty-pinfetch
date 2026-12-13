@@ -52,8 +52,8 @@ note_text = {note_text}
 # Update the info every N seconds. 0 turns updates off.
 refresh = {refresh}
 
-# Open the panel by itself in every new kitty tab (yes or no).
-# Only works when remote control is on (pinfetch remote on).
+# Open the panel in new kitty tabs (with remote control on) or when
+# starting a Ghostty panel session (yes or no).
 auto_start = {auto_start}
 """
 
