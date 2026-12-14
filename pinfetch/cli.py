@@ -307,10 +307,13 @@ def cmd_doctor(_args):
         problems += 0 if ok else 1
 
     say(f"kitty-pinfetch {__version__}")
+    cfg = config.load()
+    img = cfg.get("image", "")
+    no_image = not img or img.lower() == "none"
     use_ghostty = _install_terminal("auto") == "ghostty"
     if use_ghostty:
         check(shutil.which("tmux"), "tmux is installed", "tmux is needed for the Ghostty panel")
-        if config.load().get("image"):
+        if not no_image:
             check(image.kitten_cmd(), "kitten found", "kitten icat is needed to show the configured image")
     else:
         check(shutil.which("kitty"), "kitty is installed", "kitty is not installed")
@@ -327,9 +330,6 @@ def cmd_doctor(_args):
     shells = [s for s, f in paths.RC_FILES.items() if setup_files.has_block(f)]
     check(shells, "shell setup in: " + ", ".join(shells), "no shell rc file is set up")
 
-    cfg = config.load()
-    img = cfg.get("image", "")
-    no_image = not img or img.lower() == "none"
     check(no_image or Path(os.path.expanduser(img)).is_file(),
           f"image: {'none' if no_image else img}", f"image file not found: {img}")
     content = cfg.get("content", "")
